@@ -4,6 +4,7 @@ import {User} from "../models/user.model.js";
 import {uploadOnCloudinary} from "../utils/cloudinary.js";
 import{ ApiResponce } from "../utils/ApiResponce.js";
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 
 //common pattern
 
@@ -21,7 +22,9 @@ const generateAccessAndRefreshTokens = async(userId) => {
     throw new ApiError(500, error);
    }
 }
-  
+ 
+  // for each user.controller function create one route in user.route file to execute targeted logic code.
+
   //1. registerUser/ signupUser
   const registerUser = asyncHandler( async (req, res) => {
     /* 
@@ -232,10 +235,258 @@ const generateAccessAndRefreshTokens = async(userId) => {
       }
   })
 
-  
+  // 5. change Current Password 
+  const changeCurrentPassword = asyncHandler(async (req, res) => {
+       const {currentPassword, newPassword} = req.body;
+
+       const user = await User.findById(req.user._id);
+       const isPasswordCorrect = await user.isPasswordCorrect(currentPassword);
+
+       if(!isPasswordCorrect){
+        throw new ApiError(400, "Current password is incorrect");
+       }
+
+       user.password = newPassword;
+       await user.save({ validateBeforeSave: false }); // it will call pre save middleware to hash the new password and it will save it to database
+
+       return res.status(200).json(
+        new ApiResponce(200, {}, "Password changed successfully")
+       )
+  }) 
+
+  //6. get user profile
+  const getCurrentUser = asyncHandler(async (req, res) => {
+     return res.status(200).json(
+        new ApiResponce(200, req.user, "User profile fetched successfully")
+     )
+  })
+
+  //7. update user profile
+  const updateAccountDetails = asyncHandler(async (req, res) => {
+    const {fullname, email} = req.body;
+    
+    if(!fullname || !email){
+        throw new ApiError(400, "All fields are required");
+    }
+ 
+  const updatedUser = await User.findByIdAndUpdate(
+        req.user._id,
+        {
+            $set : {
+                fullName : fullname,
+                email : email
+            }
+        },
+        {
+            new : true, // Returns the modified document instead of the original
+        }
+    ).select("-password"); // when we use this then mongoose remove password from mongoDB responce.
+
+    return res.status(200).
+    json(
+        new ApiResponce(200, User, "Account updated Successfully")
+    );
+  })
+   
+  // TODO: delete old coverImage/avtar from cloudinary
+
+  //8. update User Avatar
+  const updateUserAvatar = asyncHandler(async (req, res) => {
+      const avatarLocalPath = req.file?.path;
+
+      if(!avatarLocalPath){
+        throw new ApiError(400, "avatarLocalPath is invalid");
+      }
+ 
+      const avatar = await uploadOnCloudinary(avatarLocalPath);
+
+      if(!avatar.url){
+        throw new ApiError(400, "Error while uploading on avatar");
+
+      }
+      const user = await User.findByIdAndUpdate(
+        req.user?._id,
+        {
+            $set : {
+                avatar : avatar.url
+            }
+        },
+        {
+            new : true
+        }
+      ).select("-password");
+
+      return res.status(200).
+      json( new ApiResponce(200, user, "Avatar image updated successfully"))
+  })
+
+  //9. update User coverImage
+  const updateUserCoverImage = asyncHandler(async (req, res) => {
+      const coverImageLocalPath = req.file?.path;
+
+      if(!coverImageLocalPath){
+        throw new ApiError(400, "coverImageLocalPath is invalid");
+      }
+ 
+      const coverImage = await uploadOnCloudinary(coverImageLocalPath);
+
+      if(!coverImage.url){
+        throw new ApiError(400, "Error while uploading on cover Image");
+
+      }
+      const user = await User.findByIdAndUpdate(
+        req.user?._id,
+        {
+            $set : {
+                coverImage : coverImage.url
+            }
+        },
+        {
+            new : true
+        }
+      ).select("-password");
+
+      return res.status(200).
+      json( new ApiResponce(200, user, "cover image updated successfully"))
+  })
+
+  //10. channel 
+  const getUserChannelProfile = asyncHandler(async(req, res) => {
+     const {username} = req.params
+
+     if(!username?.trim()){
+        throw new ApiError(400, "username is missing")
+     }
+       
+     // Key always be same as you store in mongoDB otherwise it's give error. ex - if i am write username instead userName then it's give error.
+     const channel = await User.aggregate([
+        {
+            $match : {
+                userName : username?.toLowerCase(),
+            }
+           
+        },
+        { //count all model where channel is this id to find subscriber 
+            $lookup : {
+                from : "subscriptions", // Subscription -> subscriptions (store in mongoDB like this)
+                localField : "_id",
+                foreignField : "channel",
+                as : "subscribers"
+            }
+        },
+        { // count subscriber of specific id to find subscribed channel by this id
+            $lookup : {
+                from : "subscriptions",
+                localField : "_id",
+                foreignField : "subscriber",
+                as : "subscribedTo"
+            }
+        },
+        {
+            $addFields : {
+                subscriberCount : {
+                    $size : "$subscribers"
+                },
+                channelsSubscribedToCount : {
+                    $size : "$subscribedTo"
+                },
+                isSubscribed : {
+                    $cond : {
+                        if : {$in : [req.user ?._id, "$subscribers.subscriber"]},
+                        then : true,
+                        else : false
+                    }
+                }
+            }
+        },
+        {
+            $project : {
+               fullName : 1,
+               username : 1,
+               subscriberCount : 1,
+               channelsSubscribedToCount : 1,
+               isSubscribed : 1,
+               avatar : 1,
+               coverImage : 1,
+               email : 1
+            }
+        }
+     ])
+      
+
+      if (!channel?.length) {
+        throw new ApiError(404, "channel does not exists")
+    }
+
+    return res.status(200)
+    .json(new ApiResponce(200, channel[0], "User channel fetched successfully"))
+  })
+
+  // 11. watch History
+  const getWatchHistory = asyncHandler(async(req, res) => {
+
+    // we create new user _id because 
+  const user = await User.aggregate([
+    {
+      $match : {
+        _id : new mongoose.Types.ObjectId(req.
+            user._id)
+      }
+    },
+    {
+        $lookup : {
+            from : "videos",       // Target collections to joined
+            localField : " watchHistory", // Field from input document(User)
+            foreignField : "_id",  // field from videos
+            as : "watchHistory", // name of the new output array, 
+            pipeline : [
+                {
+                    $lookup : {
+                        from : "users",
+                        localField : "owner", 
+                        foreignField : "_id",
+                        as : "owner", // this lookup gives information of video owner
+                        pipeline :[
+                            {
+                               $project : {
+                                  fullname : 1, // extract these three field from video owner information
+                                  username : 1,
+                                  avatar : 1
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    $addFields : {
+                        owner : {
+                            $first : "$owner"
+                        }
+                    }
+                }
+            ]
+        }
+    }
+
+  ])
+
+   return res.status(200)
+   .json(
+     new ApiResponce(200, user[0].WatchHistory,
+        "Watch History Fetch Successfully"
+      )
+   )
+  })
 export {
     registerUser,
     loginUser,
     logoutUser,
-    refreshAccessToken
+    refreshAccessToken,
+    changeCurrentPassword,
+    getCurrentUser,
+    updateAccountDetails,
+    updateUserAvatar,
+    updateUserCoverImage,
+    getUserChannelProfile,
+    getWatchHistory
 };

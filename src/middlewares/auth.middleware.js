@@ -21,10 +21,10 @@ export const verifyJWT = asyncHandler(async (req, _, next) => {
     
         // contain similar payload which we provide to while creating access token.
         const decodeToken = jwt.verify(token, process.env.ACCESS_TOKEN_SECRET);
-        console.log(decodeToken);
+        // console.log(decodeToken);
     
         const user = await User.findById(decodeToken?._id).select("-password -refreshToken");
-    
+       
         if(!user){
             throw new ApiError(401, "Invalid access token, user doesn't exist");
         }
